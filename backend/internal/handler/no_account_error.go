@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -32,6 +33,24 @@ type noAccountErrorClassification struct {
 	ErrType       string
 	Message       string
 	ModelNotFound bool // true when this is a 404 model_not_found classification
+}
+
+const claudeFiveHourLimitMessage = "The Claude subscription for the selected model has reached its five-hour usage limit. Switch to a model available through another subscription, wait for the limit to reset, add another subscription account, or ask your administrator to enable fallback to API-key accounts."
+
+// Immediate retries cannot restore a subscription's five-hour quota. Claude
+// clients that honor this header can surface the guidance without retrying.
+func setClaudeFiveHourLimitRetryHint(c *gin.Context) {
+	if !c.Writer.Written() {
+		c.Header("x-should-retry", "false")
+	}
+}
+
+func isClaudeFiveHourSelectionFailure(err error) bool {
+	return errors.Is(err, service.ErrClaudeFiveHourLimit)
+}
+
+func isClaudeFiveHourFailover(err *service.UpstreamFailoverError) bool {
+	return err != nil && err.StatusCode == http.StatusTooManyRequests && err.Reason == service.GatewayFailureReasonClaudeFiveHourLimit
 }
 
 var selectionModelRateLimitedPattern = regexp.MustCompile(`(?:model_rate_limited|rate_limited)=(\d+)`)
