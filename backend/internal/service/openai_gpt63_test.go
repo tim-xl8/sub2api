@@ -321,8 +321,11 @@ func TestGPT63PricingAcrossTiersCacheTTLAndLongContext(t *testing.T) {
 					}
 				}
 			}
-			// Request-specific calculation must not mutate shared fallback pricing.
+			// Request-specific calculation must not mutate shared fallback pricing,
+			// and 6.3 owns its entry rather than aliasing 6.2 Astra's.
 			require.Zero(t, svc.fallbackPrices[model].UltrafastMultiplier)
+			require.NotSame(t, svc.fallbackPrices["gpt-6.2-astra"], svc.fallbackPrices[model])
+			require.Equal(t, *svc.fallbackPrices["gpt-6.2-astra"], *svc.fallbackPrices[model])
 		})
 	}
 }
@@ -415,18 +418,17 @@ func TestGPT63CodexCatalogPriorityAndCapabilities(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name      string
-		accounts  []Account
-		wantAudio bool
-		wantLite  bool
+		name     string
+		accounts []Account
+		wantLite bool
 	}{
-		{"OAuth subscription keeps text and image", []Account{oauthAcct}, false, true},
-		{"official OpenAI API key keeps text and image on Responses", []Account{officialAPIKey}, false, false},
-		{"official OpenAI API key strips audio on Chat bridge", []Account{officialChatBridge}, false, false},
-		{"official OpenAI API key strips audio on probed Chat fallback", []Account{officialProbedFallback}, false, false},
-		{"third-party relay without audio metadata excludes audio and Responses Lite", []Account{relayNoAudio}, false, false},
-		{"third-party relay declaring audio still omits audio and Responses Lite", []Account{relayWithAudio}, false, false},
-		{"mixed official and chat-bridged accounts exclude audio", []Account{officialAPIKey, officialChatBridge}, false, false},
+		{"OAuth subscription keeps text and image", []Account{oauthAcct}, true},
+		{"official OpenAI API key keeps text and image on Responses", []Account{officialAPIKey}, false},
+		{"official OpenAI API key strips audio on Chat bridge", []Account{officialChatBridge}, false},
+		{"official OpenAI API key strips audio on probed Chat fallback", []Account{officialProbedFallback}, false},
+		{"third-party relay without audio metadata excludes audio and Responses Lite", []Account{relayNoAudio}, false},
+		{"third-party relay declaring audio still omits audio and Responses Lite", []Account{relayWithAudio}, false},
+		{"mixed official and chat-bridged accounts exclude audio", []Account{officialAPIKey, officialChatBridge}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := &GatewayService{accountRepo: codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{1: tc.accounts}}}
@@ -434,7 +436,6 @@ func TestGPT63CodexCatalogPriorityAndCapabilities(t *testing.T) {
 			require.NoError(t, err)
 			models := decodeCodexManifestModels(t, body)
 			require.Len(t, models, 1)
-			require.False(t, tc.wantAudio, "this fork never advertises audio input")
 			require.Equal(t, []any{"text", "image"}, models[0]["input_modalities"])
 			require.Equal(t, tc.wantLite, models[0]["use_responses_lite"])
 			tiers, ok := models[0]["service_tiers"].([]any)
