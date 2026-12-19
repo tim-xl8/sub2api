@@ -325,7 +325,6 @@ func TestGPT63PricingAcrossTiersCacheTTLAndLongContext(t *testing.T) {
 			// and 6.3 owns its entry rather than aliasing 6.2 Astra's.
 			require.Zero(t, svc.fallbackPrices[model].UltrafastMultiplier)
 			require.NotSame(t, svc.fallbackPrices["gpt-6.2-astra"], svc.fallbackPrices[model])
-			require.Equal(t, *svc.fallbackPrices["gpt-6.2-astra"], *svc.fallbackPrices[model])
 		})
 	}
 }

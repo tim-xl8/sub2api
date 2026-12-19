@@ -8,6 +8,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/stretchr/testify/require"
 )
@@ -159,4 +160,105 @@ func TestGPT63MessagesToChatDropsSamplingAfterMapping(t *testing.T) {
 			require.NotContains(t, outbound, "top_p")
 		})
 	}
+}
+
+// Responses Lite is only forced off for API-key accounts on targeted models.
+// OAuth accounts and non-targeted API-key models keep a declared true.
+func TestResponsesLiteNotForcedOffOutsideTargets(t *testing.T) {
+	withLite := func(account *Account, model string) *Account {
+		account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{
+			model: {ID: model, CodexToolCapabilities: map[string]json.RawMessage{"use_responses_lite": json.RawMessage("true")}},
+		}})
+		return account
+	}
+	for _, model := range []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol"} {
+		t.Run("oauth/"+model, func(t *testing.T) {
+			caps := accountCodexToolCapabilities(withLite(&Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth}, model), model)
+			require.Equal(t, "true", string(caps["use_responses_lite"]))
+		})
+	}
+	t.Run("api key/gpt-5.4 not targeted", func(t *testing.T) {
+		account := withLite(&Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://api.openai.com/v1"}}, "gpt-5.4")
+		caps := accountCodexToolCapabilities(account, "gpt-5.4")
+		require.Equal(t, "true", string(caps["use_responses_lite"]))
+	})
+}
+
+// The Persistent cap applies on every effort field the policy reads, only to
+// GPT-6.3, and not to a public alias (known gap: the policy runs before mapping).
+func TestGPT63PersistentEffortAcrossFields(t *testing.T) {
+	fields := map[string]func(model string) string{
+		"reasoning.effort":     func(m string) string { return `{"model":"` + m + `","reasoning":{"effort":"disabled"}}` },
+		"reasoning_effort":     func(m string) string { return `{"model":"` + m + `","reasoning_effort":"disabled"}` },
+		"output_config.effort": func(m string) string { return `{"model":"` + m + `","output_config":{"effort":"disabled"}}` },
+	}
+	capped := map[string]string{
+		"reasoning.effort":     `{"model":"gpt-6.3-astra","reasoning":{"effort":"high"}}`,
+		"reasoning_effort":     `{"model":"gpt-6.3-astra","reasoning_effort":"high"}`,
+		"output_config.effort": `{"model":"gpt-6.3-astra","output_config":{"effort":"high"}}`,
+	}
+	for field, body := range fields {
+		t.Run(field+"/gpt-6.3 capped", func(t *testing.T) {
+			out, changed, err := ApplyOpenAIReasoningEffortPolicy([]byte(body("gpt-6.3-astra")), "high", nil, ReasoningEffortOverLimitDowngrade)
+			require.NoError(t, err)
+			require.True(t, changed)
+			require.JSONEq(t, capped[field], string(out))
+		})
+		for _, model := range []string{"gpt-6.2-astra", "public"} {
+			t.Run(field+"/"+model+" unchanged under ceiling", func(t *testing.T) {
+				in := []byte(body(model))
+				out, changed, err := ApplyOpenAIReasoningEffortPolicy(in, "high", nil, ReasoningEffortOverLimitDowngrade)
+				require.NoError(t, err)
+				require.False(t, changed)
+				require.JSONEq(t, string(in), string(out))
+			})
+		}
+	}
+}
+
+// Compat model normalization for GPT-6.3: dated snapshots keep the caller's
+// spelling, effort and compact suffixes reduce to the base, and an existing
+// output_config effort is left alone. GPT-6.2 compact handling is unchanged.
+func TestGPT63CompatModelNormalizationEdges(t *testing.T) {
+	require.Equal(t, "OpenAI/GPT-6.3-Astra-2026-12-11", NormalizeOpenAICompatRequestedModel("  OpenAI/GPT-6.3-Astra-2026-12-11 "))
+	require.Equal(t, "gpt-6.3-astra", NormalizeOpenAICompatRequestedModel("gpt-6.3-astra-openai-compact"))
+	require.Equal(t, "gpt-6.3-astra", NormalizeOpenAICompatRequestedModel("gpt-6.3-astra-high"))
+
+	dated := &apicompat.AnthropicRequest{Model: "gpt-6.3-astra-2026-12-11", OutputConfig: &apicompat.AnthropicOutputConfig{Effort: "high"}}
+	applyOpenAICompatModelNormalization(dated)
+	require.Equal(t, "gpt-6.3-astra-2026-12-11", dated.Model)
+	require.Equal(t, "high", dated.OutputConfig.Effort)
+
+	suffixed := &apicompat.AnthropicRequest{Model: "gpt-6.3-astra-xhigh"}
+	applyOpenAICompatModelNormalization(suffixed)
+	require.Equal(t, "gpt-6.3-astra", suffixed.Model)
+	require.NotNil(t, suffixed.OutputConfig)
+	require.Equal(t, "xhigh", suffixed.OutputConfig.Effort)
+
+	require.Equal(t, "gpt-6.2-sol", NormalizeOpenAICompatRequestedModel("gpt-6.2-sol-openai-compact"))
+	compact := &apicompat.AnthropicRequest{Model: "gpt-6.2-sol-openai-compact"}
+	applyOpenAICompatModelNormalization(compact)
+	if compact.OutputConfig != nil {
+		require.NotEqual(t, "openai-compact", compact.OutputConfig.Effort)
+	}
+}
+
+// getFallbackPricing pins GPT-6.3 Astra's literal published rates, independent of 6.2.
+func TestGPT63FallbackPricingLiterals(t *testing.T) {
+	svc := newTestBillingService()
+	for _, model := range []string{"gpt-6.3-astra", "gpt-6.3-astra-2026-12-11"} {
+		p := svc.getFallbackPricing(model)
+		require.NotNil(t, p, model)
+		require.InDelta(t, 8e-6, p.InputPricePerToken, 1e-15)
+		require.InDelta(t, 16e-6, p.InputPricePerTokenPriority, 1e-15)
+		require.InDelta(t, 40e-6, p.OutputPricePerToken, 1e-15)
+		require.InDelta(t, 80e-6, p.OutputPricePerTokenPriority, 1e-15)
+		require.InDelta(t, 10e-6, p.CacheCreationPricePerToken, 1e-15)
+		require.InDelta(t, 0.4e-6, p.CacheReadPricePerToken, 1e-15)
+		require.Equal(t, 272_000, p.LongContextInputThreshold)
+		require.InDelta(t, 2.0, p.LongContextInputMultiplier, 1e-12)
+		require.InDelta(t, 1.5, p.LongContextOutputMultiplier, 1e-12)
+		require.Zero(t, p.UltrafastMultiplier)
+	}
+	require.NotSame(t, svc.fallbackPrices["gpt-6.2-astra"], svc.fallbackPrices["gpt-6.3-astra"])
 }

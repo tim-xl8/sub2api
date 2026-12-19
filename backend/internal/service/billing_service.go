@@ -648,10 +648,22 @@ func (s *BillingService) initFallbackPricing() {
 		LongContextInputMultiplier:         2,
 		LongContextOutputMultiplier:        1.5,
 	}
-	// GPT-6.3 Astra shares the static token rates of 6.2 Astra ($8/$40 per 1M).
-	// Request-specific tier policies are applied to a copy after resolving the model.
-	gpt63Astra := *s.fallbackPrices["gpt-6.2-astra"]
-	s.fallbackPrices["gpt-6.3-astra"] = &gpt63Astra
+	// GPT-6.3 Astra official rates, 2026-12-11 ($8/$40 per 1M, same as 6.2 Astra).
+	// Kept as its own literal so a later 6.2 change cannot alter 6.3 billing.
+	s.fallbackPrices["gpt-6.3-astra"] = &ModelPricing{
+		InputPricePerToken:                 8e-6,
+		InputPricePerTokenPriority:         16e-6,
+		OutputPricePerToken:                40e-6,
+		OutputPricePerTokenPriority:        80e-6,
+		CacheCreationPricePerToken:         10e-6,
+		CacheCreationPricePerTokenPriority: 20e-6,
+		CacheReadPricePerToken:             0.4e-6,
+		CacheReadPricePerTokenPriority:     0.8e-6,
+		CacheCreationPriceExplicit:         true,
+		LongContextInputThreshold:          272_000,
+		LongContextInputMultiplier:         2,
+		LongContextOutputMultiplier:        1.5,
+	}
 	s.fallbackPrices["gpt-6.1-sol"] = &ModelPricing{
 		InputPricePerToken:                 2e-6,
 		InputPricePerTokenPriority:         4e-6,

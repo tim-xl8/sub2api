@@ -97,6 +97,12 @@ func TestGPT63DateSuffixShape(t *testing.T) {
 	for _, id := range []string{"gpt-6.3-astra-2026-13-45", "gpt-6.3-astra-0000-00-00", "gpt-6.3-astra-2026_12_11"} {
 		require.Equal(t, "gpt-6.3-astra", GPT63ModelID(id), id)
 	}
+	// Date-suffix support is 6.3-only: 6.2 IDs never accept a dated snapshot.
+	for _, id := range []string{"gpt-6.2-astra-2026-12-11", "gpt-6.2-sol-2026-12-11"} {
+		require.Empty(t, GPT62ModelID(id), id)
+		require.Empty(t, GPT63ModelID(id), id)
+	}
+	require.Equal(t, "gpt-6.2-astra", GPT62ModelID("gpt-6.2-astra"))
 	for _, id := range []string{"gpt-6.3-astra-2026-1x-11", "gpt-6.3-astra-20261211", "gpt-6.3-astra-2026-12-1", "gpt-6.3-astra-2026-12-11-max"} {
 		require.Empty(t, GPT63ModelID(id), id)
 	}
