@@ -88,3 +88,16 @@ func TestGPT63AstraIdentityAndEffort(t *testing.T) {
 	require.Contains(t, CodexBaseInstructionsForModel("gpt-6.3-astra"), "based on GPT-6")
 	require.Equal(t, CodexBaseInstructionsForModel("gpt-6.3-astra"), CodexBaseInstructionsForModel("gpt-6.3-astra-2026-12-11"))
 }
+
+// Dated snapshot suffixes are matched by shape (YYYY-MM-DD digits), not by
+// calendar validity: the upstream decides which snapshots exist, so an
+// out-of-range date still identifies the GPT-6.3 family. Malformed shapes do not.
+func TestGPT63DateSuffixShape(t *testing.T) {
+	// Underscores canonicalize to dashes, as for GPT_6.3_ASTRA.
+	for _, id := range []string{"gpt-6.3-astra-2026-13-45", "gpt-6.3-astra-0000-00-00", "gpt-6.3-astra-2026_12_11"} {
+		require.Equal(t, "gpt-6.3-astra", GPT63ModelID(id), id)
+	}
+	for _, id := range []string{"gpt-6.3-astra-2026-1x-11", "gpt-6.3-astra-20261211", "gpt-6.3-astra-2026-12-1", "gpt-6.3-astra-2026-12-11-max"} {
+		require.Empty(t, GPT63ModelID(id), id)
+	}
+}

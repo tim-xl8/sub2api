@@ -3,9 +3,12 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/stretchr/testify/require"
 )
 
@@ -133,4 +136,27 @@ func TestGPT63PersistentEffortPolicyEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.JSONEq(t, string(payload), string(unchanged))
 	})
+}
+
+// The Anthropic Messages -> Chat Completions fallback drops sampling for GPT-6.3
+// after account mapping, like the Responses fallback, and keeps the effort.
+func TestGPT63MessagesToChatDropsSamplingAfterMapping(t *testing.T) {
+	for _, target := range []string{"gpt-6.3-astra", "gpt-6.3-astra-2026-12-11"} {
+		t.Run(target, func(t *testing.T) {
+			account := passthroughArgsFallbackAccount()
+			account.Credentials["model_mapping"] = map[string]any{"public": target}
+			body := []byte(`{"model":"public","max_tokens":100,"temperature":0.3,"top_p":0.8,"output_config":{"effort":"max"},"messages":[{"role":"user","content":"hi"}]}`)
+			captured := &httpUpstreamRecorder{err: errors.New("capture outbound request")}
+			svc := &OpenAIGatewayService{cfg: passthroughArgsTestConfig(), httpUpstream: captured}
+			_, err := svc.forwardAnthropicViaRawChatCompletions(context.Background(), adaptiveProtocolTestContext("/v1/messages", body), account, body, "")
+			require.Error(t, err)
+			var outbound map[string]any
+			require.NoError(t, json.Unmarshal(captured.lastBody, &outbound))
+			model, _ := outbound["model"].(string)
+			require.Equal(t, "gpt-6.3-astra", openai.GPT63ModelID(model), model)
+			require.Equal(t, "max", outbound["reasoning_effort"])
+			require.NotContains(t, outbound, "temperature")
+			require.NotContains(t, outbound, "top_p")
+		})
+	}
 }
