@@ -63,3 +63,47 @@ func TestGPT61SolIdentityAndEffort(t *testing.T) {
 	}
 	require.Contains(t, CodexBaseInstructionsForModel("gpt-6.1-sol"), "based on GPT-6")
 }
+
+func TestGPT63AstraIdentityAndEffort(t *testing.T) {
+	require.Contains(t, DefaultModelIDs(), "gpt-6.3-astra")
+	for _, id := range []string{"gpt-6.3-astra", "gpt-6.3-astra-2026-12-11", "openai/gpt-6.3-astra-2026-12-11", "openai/gpt-6.3-astra-max", "GPT_6.3_ASTRA", "gpt-6.3-astra-openai-compact"} {
+		require.Equal(t, "gpt-6.3-astra", GPT63ModelID(id), id)
+		require.Empty(t, GPT62ModelID(id), id)
+		require.True(t, RequiresResponsesForToolCalls(id), id)
+	}
+	for _, id := range []string{"gpt-6.3", "gpt-6.3-foo", "gpt-6.3-astra-preview", "gpt-6.3-astra-ultra", "gpt-6.3-astra-persistent", "gpt-6.3-astra-2026", "gpt-6.2-astra"} {
+		require.Empty(t, GPT63ModelID(id), id)
+	}
+	for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max"} {
+		require.NoError(t, ValidateGPT61ReasoningEffort("gpt-6.3-astra", effort))
+		require.NoError(t, ValidateGPT61ReasoningEffort("gpt-6.3-astra-2026-12-11", effort))
+	}
+	for _, effort := range []string{"none", "minimal"} {
+		err := ValidateGPT61ReasoningEffort("gpt-6.3-astra", effort)
+		require.ErrorContains(t, err, "use low, medium, high, xhigh or max")
+		require.NotContains(t, err.Error(), "ultra")
+		require.NotContains(t, err.Error(), "persistent")
+		require.ErrorContains(t, ValidateGPT61ReasoningEffort("gpt-6.3-astra-2026-12-11", effort), "use low, medium, high, xhigh or max")
+	}
+	require.Contains(t, CodexBaseInstructionsForModel("gpt-6.3-astra"), "based on GPT-6")
+	require.Equal(t, CodexBaseInstructionsForModel("gpt-6.3-astra"), CodexBaseInstructionsForModel("gpt-6.3-astra-2026-12-11"))
+}
+
+// Dated snapshot suffixes are matched by shape (YYYY-MM-DD digits), not by
+// calendar validity: the upstream decides which snapshots exist, so an
+// out-of-range date still identifies the GPT-6.3 family. Malformed shapes do not.
+func TestGPT63DateSuffixShape(t *testing.T) {
+	// Underscores canonicalize to dashes, as for GPT_6.3_ASTRA.
+	for _, id := range []string{"gpt-6.3-astra-2026-13-45", "gpt-6.3-astra-0000-00-00", "gpt-6.3-astra-2026_12_11"} {
+		require.Equal(t, "gpt-6.3-astra", GPT63ModelID(id), id)
+	}
+	// Date-suffix support is 6.3-only: 6.2 IDs never accept a dated snapshot.
+	for _, id := range []string{"gpt-6.2-astra-2026-12-11", "gpt-6.2-sol-2026-12-11"} {
+		require.Empty(t, GPT62ModelID(id), id)
+		require.Empty(t, GPT63ModelID(id), id)
+	}
+	require.Equal(t, "gpt-6.2-astra", GPT62ModelID("gpt-6.2-astra"))
+	for _, id := range []string{"gpt-6.3-astra-2026-1x-11", "gpt-6.3-astra-20261211", "gpt-6.3-astra-2026-12-1", "gpt-6.3-astra-2026-12-11-max"} {
+		require.Empty(t, GPT63ModelID(id), id)
+	}
+}
