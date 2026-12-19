@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -260,4 +261,27 @@ func TestGPT63FallbackPricingLiterals(t *testing.T) {
 		require.Zero(t, p.UltrafastMultiplier)
 	}
 	require.NotSame(t, svc.fallbackPrices["gpt-6.2-astra"], svc.fallbackPrices["gpt-6.3-astra"])
+}
+
+// The Responses -> Chat Completions fallback drops sampling for GPT-6.3 after
+// account mapping, for the published ID and a dated snapshot target.
+func TestGPT63ResponsesToChatDropsSamplingForMappedTargets(t *testing.T) {
+	for _, target := range []string{"gpt-6.3-astra", "gpt-6.3-astra-2026-12-11"} {
+		t.Run(target, func(t *testing.T) {
+			account := passthroughArgsFallbackAccount()
+			account.Credentials["model_mapping"] = map[string]any{"public": target}
+			body := []byte(`{"model":"public","input":"hi","temperature":0.3,"top_p":0.8,"reasoning":{"effort":"max"}}`)
+			captured := &httpUpstreamRecorder{err: errors.New("capture outbound request")}
+			svc := &OpenAIGatewayService{cfg: passthroughArgsTestConfig(), httpUpstream: captured}
+			_, err := svc.forwardResponsesViaRawChatCompletions(context.Background(), adaptiveProtocolTestContext("/v1/responses", body), account, body, time.Now())
+			require.Error(t, err)
+			var outbound map[string]any
+			require.NoError(t, json.Unmarshal(captured.lastBody, &outbound))
+			model, _ := outbound["model"].(string)
+			require.Equal(t, "gpt-6.3-astra", openai.GPT63ModelID(model), model)
+			require.Equal(t, "max", outbound["reasoning_effort"])
+			require.NotContains(t, outbound, "temperature")
+			require.NotContains(t, outbound, "top_p")
+		})
+	}
 }
