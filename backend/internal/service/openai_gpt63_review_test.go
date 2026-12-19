@@ -102,26 +102,21 @@ func TestGPT63PersistentEffortPolicyEdges(t *testing.T) {
 		require.JSONEq(t, string(persistent("public")), string(out))
 	})
 
-	t.Run("mapping from disabled runs first and its target is then capped", func(t *testing.T) {
-		mappings := []ReasoningEffortMapping{{From: "disabled", To: "xhigh"}}
+	t.Run("disabled is not a mappable source and is still capped", func(t *testing.T) {
+		// normalizeReasoningEffortMappingSource drops "disabled", so this rule never
+		// matches. If it did, the result would be "low" rather than the ceiling.
+		mappings := []ReasoningEffortMapping{{From: "disabled", To: "low"}}
 		out, changed, err := ApplyOpenAIReasoningEffortPolicy(persistent("gpt-6.3-astra"), "high", mappings, ReasoningEffortOverLimitDowngrade)
 		require.NoError(t, err)
 		require.True(t, changed)
 		require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"effort":"high"}}`, string(out))
 	})
 
-	t.Run("mapping to disabled is treated as Persistent and capped", func(t *testing.T) {
-		body := []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"low"}}`)
-		mappings := []ReasoningEffortMapping{{From: "low", To: "disabled"}}
-		out, changed, err := ApplyOpenAIReasoningEffortPolicy(body, "medium", mappings, ReasoningEffortOverLimitDowngrade)
-		require.NoError(t, err)
-		require.True(t, changed)
-		require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"effort":"medium"}}`, string(out))
-
-		out, changed, err = ApplyOpenAIReasoningEffortPolicy(body, "", mappings, ReasoningEffortOverLimitDowngrade)
-		require.NoError(t, err)
-		require.True(t, changed)
-		require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled"}}`, string(out))
+	t.Run("group configuration cannot map to or from disabled", func(t *testing.T) {
+		for _, m := range []ReasoningEffortMapping{{From: "low", To: "disabled"}, {From: "disabled", To: "low"}} {
+			_, err := NormalizeReasoningEffortMappings(PlatformOpenAI, []ReasoningEffortMapping{m})
+			require.Error(t, err, "%+v", m)
+		}
 	})
 
 	t.Run("WebSocket ingress applies the same cap", func(t *testing.T) {
@@ -236,10 +231,14 @@ func TestGPT63CompatModelNormalizationEdges(t *testing.T) {
 	require.Equal(t, "xhigh", suffixed.OutputConfig.Effort)
 
 	require.Equal(t, "gpt-6.2-sol", NormalizeOpenAICompatRequestedModel("gpt-6.2-sol-openai-compact"))
-	compact := &apicompat.AnthropicRequest{Model: "gpt-6.2-sol-openai-compact"}
-	applyOpenAICompatModelNormalization(compact)
-	if compact.OutputConfig != nil {
-		require.NotEqual(t, "openai-compact", compact.OutputConfig.Effort)
+	// Same outcome as before this change (the old guard skipped "openai-compact"
+	// explicitly): compact spellings and dated-looking 6.2 IDs are left as sent
+	// and never gain an output_config effort.
+	for _, model := range []string{"gpt-6.2-sol-openai-compact", "gpt-6.2-astra-openai-compact", "gpt-6.1-sol-openai-compact", "gpt-6.1-terra-openai-compact", "gpt-6.2-sol-2026-12-11"} {
+		req := &apicompat.AnthropicRequest{Model: model}
+		applyOpenAICompatModelNormalization(req)
+		require.Equal(t, model, req.Model)
+		require.Nil(t, req.OutputConfig, model)
 	}
 }
 
