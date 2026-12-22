@@ -1578,11 +1578,33 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	}
 }
 
+// anthropicPromptTooLongToken is the stable marker Claude Code accepts from a gateway that rewrites
+// upstream errors (its docs: a gateway's envelope keeps the recovery path working when the message
+// carries "capability_rejected: prompt_too_long").
+const anthropicPromptTooLongToken = "capability_rejected: prompt_too_long"
+
+// normalizeAnthropicContextOverflow rewrites an upstream context-window overflow
+// (Codex/OpenAI "Your input exceeds the context window of this model...",
+// context_length_exceeded, "maximum context length") into the error Anthropic's
+// own API returns: HTTP 400 invalid_request_error "prompt is too long: ...".
+// Claude Code only compacts or trims and retries on that shape; on a 502
+// api_error it just reports a server-side failure.
+func normalizeAnthropicContextOverflow(statusCode int, errType, message string) (int, string, string) {
+	if !isOpenAIContextWindowError(message, nil) {
+		return statusCode, errType, message
+	}
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(message)), "prompt is too long") {
+		message = "prompt is too long: " + anthropicPromptTooLongToken + " - " + message
+	}
+	return http.StatusBadRequest, "invalid_request_error", message
+}
+
 // writeAnthropicError writes an error response in Anthropic Messages API format.
 // Once the response is committed as SSE (keepalive pings went out), a bare JSON
 // body would be unreadable to the client's SSE parser, so the error is written
 // as an SSE error event instead.
 func writeAnthropicError(c *gin.Context, statusCode int, errType, message string) {
+	statusCode, errType, message = normalizeAnthropicContextOverflow(statusCode, errType, message)
 	MarkResponseCommitted(c)
 	if c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
 		if _, err := fmt.Fprint(c.Writer, buildAnthropicStreamErrorSSE(errType, message)); err == nil {
@@ -1604,6 +1626,7 @@ func writeAnthropicError(c *gin.Context, statusCode int, errType, message string
 // cyber_policy) and programmatic clients stop retrying.
 // Marshal 失败的兜底仅保留固定提示。
 func buildAnthropicStreamErrorSSE(errType, message string) string {
+	_, errType, message = normalizeAnthropicContextOverflow(http.StatusBadRequest, errType, message)
 	payload, err := json.Marshal(gin.H{
 		"type": "error",
 		"error": gin.H{
