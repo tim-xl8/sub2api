@@ -157,6 +157,22 @@ type AccountTestService struct {
 	// grokWSDialer is optional; realtime account tests use the default OpenAI-style
 	// WS dialer when nil (supports proxy + coder/websocket handshake).
 	grokWSDialer openAIWSClientDialer
+	// passiveUsage records the Anthropic usage headers of a Claude test reply, as real traffic does (optional).
+	passiveUsage anthropicPassiveUsageSampler
+}
+
+// anthropicPassiveUsageSampler is RateLimitService's header sampling: the 5h/7d utilization and reset headers into
+// the account's passive usage fields, and nothing else (no rate limit, no error, no scheduling change).
+type anthropicPassiveUsageSampler interface {
+	SamplePassiveUsageFromHeaders(ctx context.Context, account *Account, headers http.Header)
+}
+
+// SetPassiveUsageSampler lets a Claude OAuth or setup-token test refresh the account's usage reading. Without it a
+// setup token's reading changes only with real traffic, so a paused one keeps its old figure even after an early reset.
+func (s *AccountTestService) SetPassiveUsageSampler(sampler anthropicPassiveUsageSampler) {
+	if s != nil {
+		s.passiveUsage = sampler
+	}
 }
 
 func (s *AccountTestService) SetSettingService(settingService *SettingService) {
@@ -694,6 +710,12 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Request failed: %s", err.Error()))
 	}
 	defer func() { _ = resp.Body.Close() }()
+
+	// Anthropic sends the subscription's usage headers on every reply, a 429 included (that is how an exhausted
+	// week shows). Record them as real traffic does, so a test is a fresh reading of the account's usage.
+	if s.passiveUsage != nil && account.IsAnthropicOAuthOrSetupToken() {
+		s.passiveUsage.SamplePassiveUsageFromHeaders(ctx, account, resp.Header)
+	}
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
