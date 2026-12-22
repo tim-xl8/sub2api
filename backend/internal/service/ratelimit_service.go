@@ -2265,6 +2265,14 @@ func (s *RateLimitService) samplePassiveUsageFromHeaders(ctx context.Context, ac
 	}
 }
 
+// SamplePassiveUsageFromHeaders records the Anthropic usage headers of an account test reply (AccountTestService).
+func (s *RateLimitService) SamplePassiveUsageFromHeaders(ctx context.Context, account *Account, headers http.Header) {
+	if s == nil || account == nil {
+		return
+	}
+	s.samplePassiveUsageFromHeaders(ctx, account, headers)
+}
+
 // ClearRateLimit 清除账号的限流状态
 func (s *RateLimitService) ClearRateLimit(ctx context.Context, accountID int64) error {
 	if err := s.accountRepo.ClearRateLimit(ctx, accountID); err != nil {
